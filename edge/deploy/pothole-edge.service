@@ -1,0 +1,26 @@
+# systemd unit for running the agent directly on a Jetson / Raspberry Pi.
+# Install: sudo cp deploy/pothole-edge.service /etc/systemd/system/ && sudo systemctl enable --now pothole-edge
+[Unit]
+Description=Pothole detection edge agent
+After=network-online.target gpsd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pothole
+Group=video
+EnvironmentFile=/etc/pothole-edge/env
+ExecStart=/opt/pothole-edge/.venv/bin/python -m pothole_edge
+Restart=always
+RestartSec=5
+WatchdogSec=0
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pothole-edge
+StateDirectory=pothole-edge
+SupplementaryGroups=dialout video
+
+[Install]
+WantedBy=multi-user.target

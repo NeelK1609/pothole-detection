@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pothole Operations</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <style>
+    :root {
+      --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5f6b7a; --border: #dde2e8;
+      --accent: #1f6feb; --low: #d4a017; --medium: #e8710a; --high: #d93025; --done: #188038;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #11151c; --panel: #1a2029; --text: #e6e9ef; --muted: #98a2b3; --border: #2c3442; --accent: #58a6ff; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text);
+           display: grid; grid-template-rows: auto 1fr; height: 100vh; }
+    header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 10px 16px;
+             background: var(--panel); border-bottom: 1px solid var(--border); }
+    h1 { font-size: 16px; margin: 0; }
+    .stats { display: flex; gap: 18px; flex-wrap: wrap; }
+    .stat b { font-size: 18px; display: block; font-variant-numeric: tabular-nums; }
+    .stat span { color: var(--muted); font-size: 12px; }
+    .filters { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+    select, button, input, textarea { font: inherit; color: var(--text); background: var(--panel);
+             border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    main { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
+    #map { min-height: 0; }
+    aside { background: var(--panel); border-left: 1px solid var(--border); overflow-y: auto; padding: 16px; }
+    aside img { width: 100%; border-radius: 8px; margin: 8px 0; background: var(--border); }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; color: #fff; }
+    .sev-Low { background: var(--low); } .sev-Medium { background: var(--medium); } .sev-High { background: var(--high); }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 12px 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    ol.history { padding-left: 18px; color: var(--muted); }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    textarea { width: 100%; min-height: 54px; margin-top: 8px; }
+    .legend { background: var(--panel); color: var(--text); padding: 6px 10px; border-radius: 6px; line-height: 1.8; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+    @media (max-width: 800px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+      aside { border-left: 0; border-top: 1px solid var(--border); }
+      .filters { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Pothole Operations</h1>
+  <div class="stats" id="stats"></div>
+  <div class="filters">
+    <select id="status" aria-label="Status filter">
+      <option value="Reported,Confirmed,RepairScheduled">Open</option>
+      <option value="">All statuses</option>
+      <option value="Reported">Reported</option>
+      <option value="Confirmed">Confirmed</option>
+      <option value="RepairScheduled">Repair scheduled</option>
+      <option value="Repaired">Repaired</option>
+      <option value="Dismissed">Dismissed</option>
+    </select>
+    <select id="severity" aria-label="Minimum severity">
+      <option value="">Any severity</option>
+      <option value="Medium">Medium+</option>
+      <option value="High">High only</option>
+    </select>
+    <a id="geojson" href="#"><button type="button">Export GeoJSON</button></a>
+    <button type="button" id="key">Admin key</button>
+  </div>
+</header>
+<main>
+  <div id="map"></div>
+  <aside id="detail"><p class="muted">Select a pothole on the map to see its details.</p></aside>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const API = "/api/v1";
+const SEVERITY_COLOR = { Low: "#d4a017", Medium: "#e8710a", High: "#d93025" };
+const STATUSES = ["Reported", "Confirmed", "RepairScheduled", "Repaired", "Dismissed"];
+
+const store = {
+  get key() { try { return sessionStorage.getItem("adminKey") || ""; } catch { return ""; } },
+  set key(v) { try { sessionStorage.setItem("adminKey", v); } catch {} },
+};
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = d => new Date(d).toLocaleString();
+
+async function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (store.key) headers["X-Admin-Key"] = store.key;
+  const res = await fetch(API + path, { ...opts, headers });
+  if (res.status === 401 || res.status === 403) throw new Error("Not authorized. Set the admin key.");
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.status === 204 ? null : res.json();
+}
+
+// Default view: Winnipeg. The map refetches whatever area is in view.
+const map = L.map("map").setView([49.8954, -97.1385], 13);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: "&copy; OpenStreetMap contributors",
+}).addTo(map);
+const layer = L.layerGroup().addTo(map);
+
+const legend = L.control({ position: "bottomleft" });
+legend.onAdd = () => {
+  const div = L.DomUtil.create("div", "legend");
+  div.innerHTML = Object.entries(SEVERITY_COLOR)
+    .map(([k, c]) => `<div><span class="dot" style="background:${c}"></span>${k}</div>`).join("") +
+    `<div><span class="dot" style="background:#188038"></span>Repaired</div>`;
+  return div;
+};
+legend.addTo(map);
+
+function query() {
+  const b = map.getBounds();
+  const p = new URLSearchParams({ bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(n => n.toFixed(6)).join(",") });
+  const status = document.getElementById("status").value;
+  const sev = document.getElementById("severity").value;
+  if (status) p.set("status", status);
+  if (sev) p.set("minSeverity", sev);
+  return p;
+}
+
+let loading = false;
+async function refresh() {
+  if (loading) return;
+  loading = true;
+  try {
+    const p = query();
+    document.getElementById("geojson").href = `${API}/potholes.geojson?${p}`;
+    p.set("pageSize", "1000");
+    const [page, stats] = await Promise.all([api(`/potholes?${p}`), api("/stats")]);
+    layer.clearLayers();
+    for (const ph of page.items) {
+      const color = ph.status === "Repaired" ? "#188038" : SEVERITY_COLOR[ph.severity];
+      L.circleMarker([ph.latitude, ph.longitude], {
+        radius: 6 + Math.min(ph.detectionCount, 10), color, fillColor: color, fillOpacity: 0.7, weight: 2,
+      }).bindTooltip(`${ph.severity} · ${ph.status} · ${ph.detectionCount} detections`)
+        .on("click", () => showDetail(ph.id)).addTo(layer);
+    }
+    renderStats(stats, page.total);
+  } catch (e) {
+    document.getElementById("stats").innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+  } finally {
+    loading = false;
+  }
+}
+
+function renderStats(s, inView) {
+  const open = (s.byStatus.Reported || 0) + (s.byStatus.Confirmed || 0) + (s.byStatus.RepairScheduled || 0);
+  const items = [
+    [inView, "in view"], [open, "open"], [s.bySeverity.High || 0, "high severity"],
+    [s.byStatus.Repaired || 0, "repaired"], [s.detectionsLast24h, "detections 24h"], [s.activeDevicesLast24h, "vehicles 24h"],
+  ];
+  document.getElementById("stats").innerHTML =
+    items.map(([n, l]) => `<div class="stat"><b>${Number(n).toLocaleString()}</b><span>${l}</span></div>`).join("");
+}
+
+async function showDetail(id) {
+  const el = document.getElementById("detail");
+  el.innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    const d = await api(`/potholes/${id}`);
+    const p = d.pothole;
+    el.innerHTML = `
+      <h2 style="margin:0 0 4px;font-size:16px">Pothole <span class="badge sev-${esc(p.severity)}">${esc(p.severity)}</span></h2>
+      <div class="muted">${esc(p.status)}${p.statusNote ? " — " + esc(p.statusNote) : ""}</div>
+      ${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="Best camera frame of this pothole" loading="lazy">` : ""}
+      <dl>
+        <dt>Location</dt><dd><a href="https://www.google.com/maps?q=${p.latitude},${p.longitude}" target="_blank" rel="noopener">${p.latitude.toFixed(6)}, ${p.longitude.toFixed(6)}</a></dd>
+        <dt>Detections</dt><dd>${p.detectionCount}</dd>
+        <dt>Max confidence</dt><dd>${(p.maxConfidence * 100).toFixed(0)}%</dd>
+        <dt>First seen</dt><dd>${fmt(p.firstDetectedAt)}</dd>
+        <dt>Last seen</dt><dd>${fmt(p.lastDetectedAt)}</dd>
+      </dl>
+      <label for="newStatus"><b>Update status</b></label>
+      <div class="row">
+        <select id="newStatus">${STATUSES.map(s => `<option ${s === p.status ? "selected" : ""}>${s}</option>`).join("")}</select>
+        <button class="primary" id="save">Save</button>
+      </div>
+      <textarea id="note" placeholder="Note, e.g. work order number" maxlength="1000"></textarea>
+      <div id="saveMsg" class="muted"></div>
+      <h3 style="font-size:14px">History</h3>
+      <ol class="history">${d.history.map(h => `<li>${fmt(h.changedAt)}: ${esc(h.fromStatus)} → ${esc(h.toStatus)} by ${esc(h.changedBy)}${h.note ? ` (${esc(h.note)})` : ""}</li>`).join("") || "<li>No changes yet</li>"}</ol>
+      <h3 style="font-size:14px">Recent detections</h3>
+      <ol class="history">${d.recentDetections.map(x => `<li>${fmt(x.capturedAt)}: ${(x.confidence * 100).toFixed(0)}% ${esc(x.severity)}${x.speedKmh != null ? `, ${x.speedKmh.toFixed(0)} km/h` : ""}</li>`).join("")}</ol>`;
+    document.getElementById("save").onclick = async () => {
+      const msg = document.getElementById("saveMsg");
+      try {
+        await api(`/potholes/${id}/status`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: document.getElementById("newStatus").value, note: document.getElementById("note").value || null }),
+        });
+        await showDetail(id);
+        refresh();
+      } catch (e) { msg.textContent = e.message; }
+    };
+  } catch (e) {
+    el.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+  }
+}
+
+document.getElementById("key").onclick = () => {
+  const k = prompt("Admin API key (kept for this browser tab only):", store.key);
+  if (k !== null) { store.key = k.trim(); refresh(); }
+};
+document.getElementById("status").onchange = refresh;
+document.getElementById("severity").onchange = refresh;
+map.on("moveend", refresh);
+setInterval(refresh, 30000);
+refresh();
+</script>
+</body>
+</html>

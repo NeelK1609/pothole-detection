@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: backend/global.json }
+      - run: dotnet restore Pothole.sln
+      - run: dotnet build Pothole.sln --no-restore -c Release -warnaserror
+      - run: dotnet test Pothole.sln --no-build -c Release --logger trx --results-directory TestResults
+      - name: Check migrations are up to date
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes -p src/Pothole.Api
+
+  edge:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.8", "3.11"]   # 3.8 = JetPack 5 system Python
+    defaults: { run: { working-directory: edge } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: pip install -e ".[dev,camera]"
+      - run: pytest -q
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: az bicep build -f infra/main.bicep
+
+  images:
+    runs-on: ubuntu-latest
+    needs: [backend, edge]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t pothole-api:ci backend
+      - run: docker build -t pothole-edge:ci edge

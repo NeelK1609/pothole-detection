@@ -1,0 +1,62 @@
+# Manual deployment to Azure using OpenID Connect (no stored cloud credentials).
+# One-time setup: create an Entra app registration with a federated credential for this repo,
+# grant it Contributor + User Access Administrator on the resource group, then set repo
+# variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZURE_RG and secrets
+# POSTGRES_ADMIN_PASSWORD, ADMIN_API_KEY.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment name
+        default: dev
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Provision infrastructure
+        id: infra
+        run: |
+          # Keep the running image on re-deploys so infra changes don't roll back the app.
+          current=$(az containerapp show -g "${{ vars.AZURE_RG }}" -n "ca-pothole-api-${{ inputs.environment }}" \
+            --query "properties.template.containers[0].image" -o tsv 2>/dev/null || true)
+          out=$(az deployment group create -g "${{ vars.AZURE_RG }}" -f infra/main.bicep \
+            -p environmentName=${{ inputs.environment }} \
+               postgresAdminPassword='${{ secrets.POSTGRES_ADMIN_PASSWORD }}' \
+               adminApiKey='${{ secrets.ADMIN_API_KEY }}' \
+               ${current:+apiImage=$current} \
+            --query properties.outputs -o json)
+          echo "acr=$(echo "$out" | jq -r .acrLoginServer.value)" >> "$GITHUB_OUTPUT"
+          echo "app=$(echo "$out" | jq -r .containerAppName.value)" >> "$GITHUB_OUTPUT"
+          echo "url=$(echo "$out" | jq -r .apiUrl.value)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push API image (in ACR, no local Docker needed)
+        run: |
+          az acr build -r "${{ steps.infra.outputs.acr }}" -t pothole-api:${{ github.sha }} backend
+
+      - name: Roll out new revision
+        run: |
+          az containerapp update -g "${{ vars.AZURE_RG }}" -n "${{ steps.infra.outputs.app }}" \
+            --image "${{ steps.infra.outputs.acr }}/pothole-api:${{ github.sha }}"
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS "${{ steps.infra.outputs.url }}/health/ready" && exit 0; sleep 10
+          done
+          exit 1

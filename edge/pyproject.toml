@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pothole-edge"
+version = "1.0.0"
+description = "In-vehicle pothole detection agent for Jetson / Raspberry Pi"
+requires-python = ">=3.8"
+dependencies = [
+    "requests>=2.28",
+    "numpy>=1.21",
+]
+
+[project.optional-dependencies]
+# OpenCV: on Jetson use the system build that ships with JetPack (has GStreamer/CUDA),
+# so it's an extra rather than a hard dependency.
+camera = ["opencv-python-headless>=4.6"]
+yolo = ["ultralytics>=8.1"]
+serial = ["pyserial>=3.5"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+pothole-edge = "pothole_edge.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pothole_edge*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,45 @@
+# Local development stack.
+#   docker compose up --build              -> database + API + dashboard on http://localhost:8080
+#   docker compose --profile sim up --build -> also runs a simulated vehicle that reports potholes
+name: pothole-detection
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: potholes
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d potholes"]
+      interval: 5s
+      retries: 20
+
+  api:
+    build: ./backend
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Potholes: Host=db;Database=potholes;Username=postgres;Password=postgres
+      Storage__LocalPath: /app/data/images
+    ports: ["8080:8080"]
+    volumes: [images:/app/data/images]
+    depends_on:
+      db: { condition: service_healthy }
+
+  vehicle-sim:
+    profiles: [sim]
+    build: ./edge
+    command: ["--camera", "synthetic", "--detector", "mock", "--gps", "sim", "--sim-speed", "60"]
+    environment:
+      POTHOLE_API_URL: http://api:8080
+      POTHOLE_DEVICE_KEY: pk_devsim01.local-dev-secret-change-me
+      POTHOLE_LOG_JSON: "0"
+    volumes: [edge-data:/data]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  images:
+  edge-data:

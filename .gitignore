@@ -1,0 +1,26 @@
+# .NET
+bin/
+obj/
+*.user
+backend/src/Pothole.Api/data/images/
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+# Models & datasets (large; store in a model registry / blob storage)
+*.pt
+*.onnx
+*.engine
+datasets/
+runs/
+# Secrets
+.env
+*.local.json
+infra/*.parameters.local.json
+.DS_Store
+# Local AI tooling state
+.claude-flow/
+.swarm/
+.claude/

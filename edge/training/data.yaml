@@ -1,0 +1,7 @@
+# YOLO dataset definition. Point `path` at your dataset root.
+path: ../datasets/potholes
+train: images/train
+val: images/val
+test: images/test
+names:
+  0: pothole
